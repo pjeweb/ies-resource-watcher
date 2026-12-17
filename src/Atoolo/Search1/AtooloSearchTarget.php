@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace StadtBraunschweig\IesResourceWatcher\Atoolo\Search1;
 
+use Atoolo\Index\Service\Indexer\InternalResourceIndexer as IndexBundleIndexer;
 use Atoolo\Resource\Exception\InvalidResourceException;
+use Atoolo\Resource\Resource;
 use Atoolo\Resource\ResourceChannel;
 use Atoolo\Resource\ResourceLanguage;
 use Atoolo\Resource\ResourceLocation;
@@ -25,7 +27,7 @@ use Symfony\Component\Lock\Store\FlockStore;
 use Symfony\Component\Lock\Store\SemaphoreStore;
 
 /**
- * Atoolo Search 1.x (SiteKit resources, Solr schema 2.x), tested with 1.14.
+ * Atoolo Search 1.x (SiteKit resources, Solr schema 2.x).
  *
  * Documents are built by the native InternalResourceIndexer with its
  * configured excludes, filter, enrichers and language routing. This adapter
@@ -73,7 +75,13 @@ final class AtooloSearchTarget implements IndexTarget
         // The injected store matters, not the constructor default: Symfony may autowire flock.
         $factory = (new \ReflectionProperty($this->native, 'lockFactory'))->getValue($this->native);
         $store = (new \ReflectionProperty($factory, 'store'))->getValue($factory);
-        $key = 'indexer.' . $base;
+        // Search 1.14 locks the base index. The split Index bundle locks
+        // each indexer separately and uses a different status file prefix.
+        $usesIndexBundle = $this->native instanceof IndexBundleIndexer;
+        $statusKey = $base . '-' . $this->indexerId();
+        $key = 'indexer.' . ($usesIndexBundle ? $statusKey : $base);
+        $prefix = $usesIndexBundle ? 'atoolo.index' : 'atoolo.search.index';
+        $filename = basename(str_replace('\\', '', $statusKey));
         if ($store instanceof FlockStore) {
             $directory = (string) (new \ReflectionProperty($store, 'lockPath'))->getValue($store);
             if ($this->cacheDir !== $this->nativeCacheDir && str_starts_with($directory, $this->cacheDir)) {
@@ -94,7 +102,7 @@ final class AtooloSearchTarget implements IndexTarget
         }
         return new NativeIndexGuard(
             $probe,
-            sprintf('%s/atoolo.search.index.%s-%s.status.json', $this->nativeCacheDir, $base, $this->native->getSource()),
+            sprintf('%s/%s.%s.status.json', $this->nativeCacheDir, $prefix, $filename),
             // IndexerProgressState sets a new start time only in prepare()/start() of a full run;
             // startUpdate() keeps it.
             'startTime',
@@ -145,10 +153,11 @@ final class AtooloSearchTarget implements IndexTarget
             }
             // The version is identified by its generation time. Names are not compared:
             // enrichers may rewrite sp_name (CityGov products drop suffixes such as " [OZG]").
-            // The native enricher returns before sp_generated for search tips.
+            // Search 1.14 returns before setting sp_generated for search tips.
+            $legacyTip = $resource->objectType === 'searchTip' && !($this->native instanceof IndexBundleIndexer);
             $plan[$path] = PathPlan::indexed(
-                [new Document($resource->id, $index, $url)],
-                ['generated' => $resource->objectType === 'searchTip' ? 0 : $resource->data->getInt('generated')],
+                [new Document($this->documentId($resource), $index, $url)],
+                ['generated' => $legacyTip ? 0 : $resource->data->getInt('generated')],
             );
         }
         return $plan;
@@ -226,7 +235,7 @@ final class AtooloSearchTarget implements IndexTarget
             }
             $index = $this->indexFor($resource->lang);
             if ($index !== null) {
-                $wanted[$index][$resource->id][$path] = $resource->data->getString('mediaUrl') ?: $resource->data->getString('url');
+                $wanted[$index][$this->documentId($resource)][$path] = $resource->data->getString('mediaUrl') ?: $resource->data->getString('url');
             }
         }
         $this->loader->cleanup();
@@ -244,6 +253,18 @@ final class AtooloSearchTarget implements IndexTarget
             }
         }
         return $result;
+    }
+
+    /** Match the Solr unique key assigned by the native schema 2.x enricher. */
+    private function documentId(Resource $resource): string
+    {
+        if ($this->native instanceof IndexBundleIndexer && $resource->data->getBool('media')) {
+            $container = $resource->data->getInt('mediaContainer.id');
+            if ($container !== 0) {
+                return $container . '-' . $resource->id;
+            }
+        }
+        return $resource->id;
     }
 
     /** Same mapping as InternalResourceIndexer::toResourceLocation(). */
@@ -269,8 +290,13 @@ final class AtooloSearchTarget implements IndexTarget
     private function excludes(): array
     {
         /** @var list<string> $excludes */
-        $excludes = $this->configuration->load($this->native->getSource())->data->getArray('excludes');
+        $excludes = $this->configuration->load($this->indexerId())->data->getArray('excludes');
         return $excludes;
+    }
+
+    private function indexerId(): string
+    {
+        return method_exists($this->native, 'getId') ? $this->native->getId() : $this->native->getSource();
     }
 
     private function indexFor(ResourceLanguage $lang): ?string

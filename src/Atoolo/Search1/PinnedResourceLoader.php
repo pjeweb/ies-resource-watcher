@@ -30,6 +30,12 @@ final class PinnedResourceLoader implements ResourceLoader
         return $this->pinned[(string) $location] ?? $this->inner->load($location);
     }
 
+    public function idToLocation(int $id): ?string
+    {
+        // Earlier Resource versions only support URL-based locations.
+        return method_exists($this->inner, 'idToLocation') ? $this->inner->idToLocation($id) : null;
+    }
+
     public function exists(ResourceLocation $location): bool
     {
         return isset($this->pinned[(string) $location]) || $this->inner->exists($location);

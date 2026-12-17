@@ -94,7 +94,8 @@ final class MemorySolr implements SolrClientFactory, AdapterInterface
             } elseif ($command === 'delete') {
                 foreach (array_is_list($value) ? $value : [$value] as $target) {
                     if (isset($target['query'])) {
-                        throw new \LogicException('delete by query is not expected from a job');
+                        $this->removeStaleDocuments($core, $target['query']);
+                        continue;
                     }
                     $id = (string) (is_array($target) ? $target['id'] : $target);
                     $expected = is_array($target) ? ($target['_version_'] ?? null) : null;
@@ -107,6 +108,22 @@ final class MemorySolr implements SolrClientFactory, AdapterInterface
             }
         }
         return $this->respond([]);
+    }
+
+    /** Index 1.2 cleans up older documents of just the IDs written in this update. */
+    private function removeStaleDocuments(string $core, string $query): void
+    {
+        if (!preg_match('/^sp_id:\((\d+(?: \d+)*)\) AND sp_source:internal AND -crawl_process_id:([\w.]+)$/D', $query, $match)) {
+            throw new \LogicException('unexpected delete query from a job: ' . $query);
+        }
+        $ids = explode(' ', $match[1]);
+        foreach ($this->cores[$core] as $id => $doc) {
+            if (in_array((string) ($doc['sp_id'] ?? ''), $ids, true)
+                && in_array('internal', (array) ($doc['sp_source'] ?? []), true)
+                && ($doc['crawl_process_id'] ?? null) !== $match[2]) {
+                unset($this->cores[$core][$id]);
+            }
+        }
     }
 
     /** @param array<string, mixed> $parameters */

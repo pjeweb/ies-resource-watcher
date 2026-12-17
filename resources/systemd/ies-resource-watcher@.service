@@ -2,6 +2,7 @@
 Description=IES resource watcher (%i)
 Documentation=file:///usr/local/lib/ies-resource-watcher/README.md
 After=network-online.target ies-webnode.service
+ConditionPathExists=/etc/ies-resource-watcher/%i.json
 
 [Service]
 Type=notify

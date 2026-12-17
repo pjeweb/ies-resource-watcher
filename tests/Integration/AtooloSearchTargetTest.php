@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace StadtBraunschweig\IesResourceWatcher\Tests\Integration;
 
+use Atoolo\Index\AtooloIndexBundle;
+use Atoolo\Resource\ResourceLoader;
 use Atoolo\Search\Service\Indexer\InternalResourceIndexer;
 use PHPUnit\Framework\TestCase;
 use StadtBraunschweig\IesResourceWatcher\Atoolo\Search1\AtooloSearchTarget;
@@ -17,8 +19,13 @@ use StadtBraunschweig\IesResourceWatcher\Tests\TemporaryDirectory;
 use StadtBraunschweig\IesResourceWatcher\Watcher\PathPolicy;
 use Symfony\Component\Lock\LockFactory;
 
+interface LoaderWithIdLookup extends ResourceLoader
+{
+    public function idToLocation(int $id): ?string;
+}
+
 /**
- * The adapter inside a real Atoolo Search 1.14 container: native loader,
+ * The adapter inside a real Atoolo Search container: native loader,
  * filter, enrichers and language routing, with an in-memory Solr.
  */
 final class AtooloSearchTargetTest extends TestCase
@@ -94,10 +101,41 @@ final class AtooloSearchTargetTest extends TestCase
         return $plan;
     }
 
+    private function jobIndexer(): InternalResourceIndexer
+    {
+        return (new \ReflectionProperty($this->target, 'indexer'))->getValue($this->target);
+    }
+
+    public function testLocationLookupUsesTheNativeMappingWhenPresent(): void
+    {
+        $indexer = $this->jobIndexer();
+        $pinned = (new \ReflectionProperty($indexer, 'resourceLoader'))->getValue($indexer);
+        self::assertNull($pinned->idToLocation(123), 'the test channel uses URL paths');
+
+        $inner = $this->createMock(LoaderWithIdLookup::class);
+        $inner->expects(self::once())->method('idToLocation')->with(123)->willReturn('/mapped.php');
+        $loaderClass = $pinned::class;
+        self::assertSame('/mapped.php', (new $loaderClass($inner))->idToLocation(123));
+    }
+
+    public function testUnchangedDocumentsAreAlreadyIncludedInProcessedCount(): void
+    {
+        $this->resource('/item.php', 123, 'Item');
+        $this->sync('/item.php');
+        $handler = $this->jobIndexer()->getProgressHandler();
+        $handler->unchanged(1);
+        $status = $handler->getStatus();
+        self::assertSame(1, $status->processed);
+        self::assertSame(0, $status->skipped);
+        if (property_exists($status, 'unchanged')) {
+            self::assertSame(1, $status->unchanged);
+        }
+    }
+
     public function testCopyOfTheNativeIndexerLoadsThroughThePinnedLoaderOnly(): void
     {
         $native = $this->kernel->getContainer()->get('test.native_indexer');
-        $copy = (new \ReflectionProperty($this->target, 'indexer'))->getValue($this->target);
+        $copy = $this->jobIndexer();
         self::assertInstanceOf(InternalResourceIndexer::class, $copy);
         self::assertNotSame($native, $copy);
         $loader = static fn(object $indexer) => get_class((new \ReflectionProperty($indexer, 'resourceLoader'))->getValue($indexer));
@@ -113,14 +151,16 @@ final class AtooloSearchTargetTest extends TestCase
         self::assertSame($this->root, $this->target->layout()->root);
         $guard = $this->target->fullIndexGuard();
         self::assertInstanceOf(NativeIndexGuard::class, $guard);
-        self::assertSame($this->tmp . '/var/cache/test/atoolo.search.index.test-www-internal.status.json', $guard->describe()['status_file']);
+        $split = class_exists(AtooloIndexBundle::class);
+        $file = $split ? 'atoolo.index.test-www-internal.status.json' : 'atoolo.search.index.test-www-internal.status.json';
+        self::assertSame($this->tmp . '/var/cache/test/' . $file, $guard->describe()['status_file']);
         self::assertFalse($guard->isBusy());
 
         // The lock the native full index takes is seen, without being touched.
         $factory = $this->kernel->getContainer()->get('test.native_indexer');
         $lock = (new \ReflectionProperty($factory, 'lockFactory'))->getValue($factory);
         self::assertInstanceOf(LockFactory::class, $lock);
-        $held = $lock->createLock('indexer.test-www');
+        $held = $lock->createLock($split ? 'indexer.test-www-internal' : 'indexer.test-www');
         self::assertTrue($held->acquire());
         self::assertTrue($guard->isBusy());
         $held->release();
@@ -262,13 +302,33 @@ final class AtooloSearchTargetTest extends TestCase
         self::assertArrayNotHasKey('sp_generated', $this->solr->cores['test-www']['51']);
     }
 
-    public function testSearchTipIsVerifiedWithoutGeneratedDate(): void
+    public function testSearchTipUsesTheGenerationFieldsOfTheInstalledEnricher(): void
     {
         $this->write($this->root . '/tip.php', '<?php return ' . var_export([
             'id' => 40, 'name' => 'Tip', 'objectType' => 'searchTip', 'locale' => 'de_DE', 'url' => '/tip.php', 'generated' => 1761730000,
         ], true) . ';');
         $this->sync('/tip.php');
-        self::assertArrayNotHasKey('sp_generated', $this->solr->cores['test-www']['40']);
+        $doc = $this->solr->cores['test-www']['40'];
+        if (class_exists(AtooloIndexBundle::class)) {
+            self::assertSame('2025-10-29T09:26:40Z', $doc['sp_generated']);
+        } else {
+            self::assertArrayNotHasKey('sp_generated', $doc);
+        }
+    }
+
+    public function testMediaContainerIdentityIsConsistentAcrossUpdatesIdentificationAndRemoval(): void
+    {
+        $path = '/media/item.pdf.meta.php';
+        $this->resource($path, 42, 'Item', 'de_DE', [
+            'media' => true, 'mediaContainer' => ['id' => 81], 'mediaUrl' => '/media/item.pdf',
+        ]);
+        $id = class_exists(AtooloIndexBundle::class) ? '81-42' : '42';
+        $documents = [new Document($id, 'test-www', '/media/item.pdf')];
+        self::assertEquals($documents, $this->sync($path)[$path]->documents);
+        self::assertEquals([$path => $documents], $this->runner->identify([$path]));
+        unlink($this->root . $path);
+        $this->sync($path);
+        self::assertArrayNotHasKey($id, $this->solr->cores['test-www']);
     }
 
     public function testFileThatIsNoResourceIsExcludedAndLosesItsDocument(): void

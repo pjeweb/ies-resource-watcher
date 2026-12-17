@@ -61,7 +61,7 @@ The core enforces the order *plan → durable intent → apply → verify*. Adap
 - Linux (inotify), local filesystem for the publication and the state directory.
 - PHP ≥ 8.1 CLI with `ffi`, `pdo_sqlite`, `pcntl` and `posix`. inotify and semaphore inspection use FFI on libc, so no PECL extension is needed. The default `ffi.enable=preload` permits FFI in the CLI.
 - Symfony 6.4 or 7.x (`console`, `dependency-injection`, `http-kernel`, `process`; `framework-bundle` and `dotenv` for attached mode).
-- For the bundled adapter: `atoolo/search-bundle` 1.x with `atoolo/resource-bundle` (tested with Search 1.14.0 and Resource 1.8.0), SiteKit resources and schema 2.x documents.
+- The bundled adapter uses Atoolo Search 1.x with SiteKit files in a URL-based layout and schema 2.x documents. See [Compatibility](#compatibility) for the tested combinations.
 - Enough inotify watches (`fs.inotify.max_user_watches`) for every directory of the publication.
 
 ## Installation
@@ -154,19 +154,18 @@ To stop using the watcher, stop it; the native indexing path is unchanged. Keep 
 
 ## Compatibility
 
-Only the combination listed under *Requirements* is tested. The current development state of Atoolo (`atoolo/index-bundle`, ID-based resource layout, resource change messages) changes interfaces, service IDs, the status file name and the file layout. It needs its own adapter:
+The adapter has been tested with Search 1.14.0 and Resource 1.8.0, and with a Search development build using Index 1.2.0 and Resource 1.10.0. The latter exposes the legacy Search classes and services as aliases. The Solr indexer remains the target in both cases.
 
-- `IndexerProgressHandler` and `ResourceLoader` gain methods (`unchanged()`, `idToLocation()`).
-- The status file becomes `atoolo.index.<key>.status.json`; services move to `atoolo_index.*`.
-- Objects live under `objects/000/000/123.php` with translations and temporary files elsewhere.
-- Resource change messages could carry the watcher's observations into Messenger instead of calling the indexer directly. Acknowledgement would then mean *enqueued*, not *verified*, and deletions need the recorded resource ID.
+Search 1.14 locks the base index and writes `atoolo.search.index.<base>-<source>.status.json`. Index 1.2 locks the base index plus the indexer ID and writes `atoolo.index.<base>-<id>.status.json`. Check the reported lock and status path after a host upgrade. The systemd watcher template skips instances that have no matching JSON configuration.
+
+The loader delegates ID lookups when the host provides them. Watching an ID-based object tree and publishing resource changes via Messenger remain outside the scope of this adapter.
 
 ## Limitations
 
 - One watcher per channel and host; the queue is local.
 - File names must be valid UTF-8; others are skipped and logged (`skipped_name`).
 - Documents an enricher writes on its own, such as CityGov alternative titles (`<id>-<n>`), are not tracked. When their resource is deleted they remain until the next native full run, as with the native ad-hoc indexing.
-- Search tips (`objectType` `searchTip`) carry no `sp_source` because the native enricher stops early. The adapter recognises them by their object type.
+- Search 1.14 omits `sp_source` and `sp_generated` on search tips. The newer enricher sets both and also uses compound document IDs for media with a container.
 - Loading a SiteKit file executes it. A helper script that fetches a URL while it is loaded blocks for the socket timeout. Identification therefore stops starting new paths after 40 % of `job_timeout` and continues in the next job. A file that does not return resource data is treated as excluded, as the native full run skips it.
 - Identification of baseline files runs in the background after the first scan. A baseline file deleted before it was identified, or one that cannot be identified, is not removed by the watcher; the next native full run does it.
 - Content changes during the 3-second deferral window are coalesced, so intermediate versions are never indexed (by design).

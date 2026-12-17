@@ -45,6 +45,14 @@ final class CollectingProgressHandler implements IndexerProgressHandler
         $this->status->skipped += $step;
     }
 
+    public function unchanged(int $step): void
+    {
+        // Index counts these documents in advance() as well.
+        if (property_exists($this->status, 'unchanged')) {
+            $this->status->unchanged += $step;
+        }
+    }
+
     public function error(\Throwable $throwable): void
     {
         $this->errors[] = $throwable->getMessage();

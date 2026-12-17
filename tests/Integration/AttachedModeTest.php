@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace StadtBraunschweig\IesResourceWatcher\Tests\Integration;
 
+use Atoolo\Index\AtooloIndexBundle;
 use PHPUnit\Framework\TestCase;
 use StadtBraunschweig\IesResourceWatcher\Tests\TemporaryDirectory;
 use Symfony\Component\Process\Process;
@@ -40,6 +41,9 @@ final class AttachedModeTest extends TestCase
             return [
                 Symfony\Bundle\FrameworkBundle\FrameworkBundle::class => ['all' => true],
                 Atoolo\Resource\AtooloResourceBundle::class => ['all' => true],
+                ...(class_exists(Atoolo\Index\AtooloIndexBundle::class) ? [
+                    Atoolo\Index\AtooloIndexBundle::class => ['all' => true],
+                ] : []),
                 Atoolo\Search\AtooloSearchBundle::class => ['all' => true],
             ];
             PHP);
@@ -110,7 +114,8 @@ final class AttachedModeTest extends TestCase
         $check->run();
         self::assertSame(0, $check->getExitCode(), $check->getOutput() . $check->getErrorOutput());
         self::assertStringContainsString('"type": "flock"', $check->getOutput());
-        self::assertStringContainsString('atoolo.search.index.www-internal.status.json', $check->getOutput());
+        $prefix = class_exists(AtooloIndexBundle::class) ? 'atoolo.index' : 'atoolo.search.index';
+        self::assertStringContainsString($prefix . '.www-internal.status.json', $check->getOutput());
 
         $watcher = new Process([...$launcher, 'ies-resource-watcher:watch']);
         $watcher->start();

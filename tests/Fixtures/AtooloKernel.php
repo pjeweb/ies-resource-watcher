@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace StadtBraunschweig\IesResourceWatcher\Tests\Fixtures;
 
+use Atoolo\Index\AtooloIndexBundle;
 use Atoolo\Resource\AtooloResourceBundle;
 use Atoolo\Search\AtooloSearchBundle;
 use StadtBraunschweig\IesResourceWatcher\IesResourceWatcherBundle;
@@ -25,7 +26,13 @@ final class AtooloKernel extends Kernel
 
     public function registerBundles(): iterable
     {
-        return [new FrameworkBundle(), new AtooloResourceBundle(), new AtooloSearchBundle(), new IesResourceWatcherBundle()];
+        yield new FrameworkBundle();
+        yield new AtooloResourceBundle();
+        if (class_exists(AtooloIndexBundle::class)) {
+            yield new AtooloIndexBundle();
+        }
+        yield new AtooloSearchBundle();
+        yield new IesResourceWatcherBundle();
     }
 
     public function getProjectDir(): string
